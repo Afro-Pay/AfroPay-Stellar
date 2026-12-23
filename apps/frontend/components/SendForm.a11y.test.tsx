@@ -5,7 +5,19 @@ import axe from 'axe-core';
 import { createElement } from 'react';
 import SendForm from './SendForm';
 import { useWalletStore } from '../store/walletStore';
-import type { SimulationResult } from '../lib/api';
+import { getFxRate, type SimulationResult } from '../lib/api';
+
+vi.mock('../lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/api')>();
+  return {
+    ...actual,
+    getFxRate: vi.fn(async (from: string, to: string) => ({
+      rate: 1550,
+      from,
+      to,
+    })),
+  };
+});
 
 afterEach(() => cleanup());
 
@@ -128,3 +140,104 @@ describe('SendForm destination confirmation', () => {
     await expectNoSeriousAxeViolations(container);
   });
 });
+
+describe('SendForm real-time FX rate preview', () => {
+  beforeEach(() => {
+    vi.mocked(getFxRate).mockReset();
+    vi.mocked(getFxRate).mockImplementation(async (from: string, to: string) => ({
+      rate: 1550,
+      from,
+      to,
+    }));
+    useWalletStore.setState({
+      simulateTransfer: vi.fn(async () => OK_SIMULATION),
+      sendTransfer: vi.fn(async () => ({ txId: 'tx-1' })),
+      sendError: null,
+      isLoadingSend: false,
+      clearError: () => {},
+    });
+  });
+
+  test('debounces FX rate fetch by 300ms, shows spinner while loading, and renders formatted conversion', async () => {
+    let resolveRate!: (value: { rate: number; from: string; to: string }) => void;
+    vi.mocked(getFxRate).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRate = resolve;
+        }),
+    );
+
+    renderSendForm();
+    const amountInput = screen.getByLabelText('Amount');
+    fireEvent.change(amountInput, { target: { value: '100' } });
+
+    // Should not fire immediately before 300ms debounce elapses.
+    expect(getFxRate).not.toHaveBeenCalled();
+
+    // Wait for debounce to trigger the fetch and show the spinner.
+    await waitFor(() => expect(getFxRate).toHaveBeenCalledWith('XLM', 'NGN'));
+    expect(screen.getByTestId('fx-rate-spinner')).toBeTruthy();
+
+    resolveRate({ rate: 1550, from: 'XLM', to: 'NGN' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fx-rate-preview').textContent).toContain('≈ ₦155,000 NGN');
+    });
+    expect(screen.queryByTestId('fx-rate-spinner')).toBeNull();
+  });
+
+  test('updates FX rate automatically when asset selector changes', async () => {
+    vi.mocked(getFxRate).mockImplementation(async (from: string, to: string) => ({
+      rate: from === 'USDC' ? 1600 : 1550,
+      from,
+      to,
+    }));
+
+    renderSendForm();
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '10' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fx-rate-preview').textContent).toContain('≈ ₦15,500 NGN');
+    });
+
+    // Open AssetPicker combobox and select USDC.
+    fireEvent.click(screen.getByRole('combobox', { name: 'Asset' }));
+    fireEvent.click(screen.getByRole('option', { name: /USDC/i }));
+
+    await waitFor(() => expect(getFxRate).toHaveBeenCalledWith('USDC', 'NGN'));
+    await waitFor(() => {
+      expect(screen.getByTestId('fx-rate-preview').textContent).toContain('≈ ₦16,000 NGN');
+    });
+  });
+
+  test('shows unavailable message on null rate or error without blocking form submission', async () => {
+    vi.mocked(getFxRate).mockResolvedValueOnce({ rate: null, from: 'XLM', to: 'NGN' });
+
+    renderSendForm();
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '25' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fx-rate-preview').textContent).toContain(
+        'Rate unavailable for this pair',
+      );
+    });
+
+    // Form submission must remain completely unaffected.
+    fireEvent.change(screen.getByLabelText('Destination public key'), {
+      target: { value: DESTINATION_A },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Transfer' }));
+    expect(await screen.findByRole('button', { name: 'Confirm Send' })).toBeTruthy();
+  });
+
+  test('FX preview has no serious axe violations', async () => {
+    const { container } = renderSendForm();
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fx-rate-preview').textContent).toContain('≈ ₦155,000 NGN');
+    });
+    await expectNoSeriousAxeViolations(container);
+  });
+});
+

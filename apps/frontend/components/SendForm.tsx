@@ -1,10 +1,20 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWalletStore } from "../store/walletStore";
-import { SimulationResult } from "../lib/api";
+import { getFxRate, SimulationResult } from "../lib/api";
+import { useDebounce } from "../lib/useDebounce";
 import AssetPicker from "./AssetPicker";
 import { queueOfflineDraft } from "../lib/syncEngine";
 import { getPendingCount } from "../lib/offlineQueue";
+
+function formatFxPreview(amount: number, rate: number, toCurrency: string): string {
+  const converted = amount * rate;
+  const symbol = toCurrency === "NGN" ? "₦" : toCurrency === "USD" ? "$" : "";
+  const formatted = new Intl.NumberFormat("en-US", {
+    maximumFractionDigits: 2,
+  }).format(converted);
+  return `≈ ${symbol}${formatted} ${toCurrency}`;
+}
 
 export default function SendForm() {
   const queryClient = useQueryClient();
@@ -28,6 +38,57 @@ export default function SendForm() {
   const [addressConfirmation, setAddressConfirmation] = useState('');
   const [isOffline, setIsOffline] = useState(false);
   const [offlineCount, setOfflineCount] = useState(0);
+  const [fxRate, setFxRate] = useState<number | null>(null);
+  const [fxLoading, setFxLoading] = useState(false);
+  const [fxUnavailable, setFxUnavailable] = useState(false);
+  const fxRequestRef = useRef(0);
+
+  const targetCurrency = form.assetCode === 'NGN' ? 'USD' : 'NGN';
+  const debouncedAmount = useDebounce(form.amount, 300);
+  const debouncedAssetCode = useDebounce(form.assetCode, 300);
+
+  useEffect(() => {
+    setFxRate(null);
+    setFxUnavailable(false);
+  }, [form.assetCode]);
+
+  useEffect(() => {
+    const parsed = Number(debouncedAmount);
+    if (step !== 'edit' || !debouncedAmount || !Number.isFinite(parsed) || parsed <= 0) {
+      fxRequestRef.current += 1;
+      setFxRate(null);
+      setFxLoading(false);
+      setFxUnavailable(false);
+      return;
+    }
+
+    const to = debouncedAssetCode === 'NGN' ? 'USD' : 'NGN';
+    const requestId = ++fxRequestRef.current;
+    setFxLoading(true);
+    setFxUnavailable(false);
+
+    getFxRate(debouncedAssetCode, to)
+      .then((res) => {
+        if (requestId !== fxRequestRef.current) return;
+        if (typeof res?.rate === 'number' && Number.isFinite(res.rate) && res.rate > 0) {
+          setFxRate(res.rate);
+          setFxUnavailable(false);
+        } else {
+          setFxRate(null);
+          setFxUnavailable(true);
+        }
+      })
+      .catch(() => {
+        if (requestId !== fxRequestRef.current) return;
+        setFxRate(null);
+        setFxUnavailable(true);
+      })
+      .finally(() => {
+        if (requestId === fxRequestRef.current) {
+          setFxLoading(false);
+        }
+      });
+  }, [step, debouncedAmount, debouncedAssetCode]);
 
   useEffect(() => {
     const updateConnectivity = () => setIsOffline(!navigator.onLine);
@@ -352,6 +413,37 @@ export default function SendForm() {
               />
             </div>
           </div>
+          {Number(form.amount) > 0 && Number.isFinite(Number(form.amount)) && (
+            <div
+              className="flex items-center gap-2 text-xs text-gray-400 px-1"
+              role="status"
+              aria-live="polite"
+              data-testid="fx-rate-preview"
+            >
+              {fxLoading && (
+                <svg
+                  className="w-3.5 h-3.5 animate-spin text-indigo-400 shrink-0"
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  data-testid="fx-rate-spinner"
+                >
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+              )}
+              {fxRate !== null ? (
+                <span className="text-gray-300 font-medium">
+                  {formatFxPreview(Number(form.amount), fxRate, targetCurrency)}
+                </span>
+              ) : fxLoading ? (
+                <span>Fetching exchange rate...</span>
+              ) : fxUnavailable ? (
+                <span className="text-amber-400/90">Rate unavailable for this pair</span>
+              ) : null}
+            </div>
+          )}
           <div>
             <label htmlFor="transfer-memo" className="block text-xs font-medium text-gray-300 mb-1">
               Memo <span className="text-gray-500">(optional)</span>
