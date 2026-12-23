@@ -147,4 +147,29 @@ export async function getWithdrawInfo(
   return data;
 }
 
+/** Response from GET /anchor/fx-rate */
+export interface FxRateResponse {
+  rate: number | null;
+  from: string;
+  to: string;
+  rate_expires_at?: string | null;
+  stale?: boolean;
+  circuitOpen?: boolean;
+}
+
+/**
+ * GET /anchor/fx-rate?from=XLM&to=NGN
+ * JWT is attached automatically by the axios interceptor.
+ */
+export async function getFxRate(
+  from: string,
+  to: string,
+): Promise<FxRateResponse> {
+  const { data } = await api.get<FxRateResponse>('/anchor/fx-rate', {
+    params: { from, to },
+  });
+  return data;
+}
+
 export default api;
+
